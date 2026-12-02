@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>GenomeScope 原理图解</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body { font-family: -apple-system, "PingFang SC", sans-serif; background: #1a1a2e; color: #eee; padding: 20px; line-height: 1.8; }
+h1 { text-align: center; margin: 20px 0 40px; font-size: 28px; color: #00d4ff; }
+.step { max-width: 900px; margin: 0 auto 60px; background: #16213e; border-radius: 16px; padding: 30px; border: 1px solid #0f3460; }
+.step h2 { color: #00d4ff; margin-bottom: 15px; font-size: 20px; }
+.step p { margin-bottom: 12px; font-size: 16px; color: #ccc; }
+.step .highlight { color: #ff6b6b; font-weight: bold; }
+.step .good { color: #51cf66; font-weight: bold; }
+canvas { display: block; margin: 20px auto; border-radius: 8px; background: #0d1b2a; }
+.controls { text-align: center; margin: 15px 0; }
+.controls button { background: #0f3460; color: #eee; border: 1px solid #00d4ff; padding: 8px 20px; margin: 4px; border-radius: 6px; cursor: pointer; font-size: 14px; }
+.controls button:hover { background: #00d4ff; color: #000; }
+.controls button.active { background: #00d4ff; color: #000; font-weight: bold; }
+.legend { display: flex; justify-content: center; gap: 20px; flex-wrap: wrap; margin: 10px 0; font-size: 14px; }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend .dot { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+.arrow { text-align: center; font-size: 40px; color: #00d4ff; margin: 10px 0; }
+.formula { background: #0d1b2a; padding: 15px; border-radius: 8px; text-align: center; font-size: 18px; margin: 15px 0; border-left: 4px solid #00d4ff; }
+</style>
+</head>
+<body>
+
+<h1>GenomeScope 原理：从一张表到基因组大小</h1>
+
+<!-- 第零步：基础概念 -->
+<div class="step">
+<h2>开始前：三个必须搞清楚的概念</h2>
+
+<p style="color:#00d4ff;font-weight:bold;margin-top:15px">概念一：什么是「21 字母组合」</p>
+<p>DNA 只有 4 个字母：A、C、G、T。一整条染色体就是这四个字母排成的超长字符串（人类的一条染色体有 2.4 亿个字母）。</p>
+<p><b>「21 字母组合」= 从这段字符串里，每次截连续 21 个字母。</b></p>
+<p>举例：字符串 <code>ACGTACGTACGTACGTACGTACGTA</code>（27 个字母），滑窗截 21 个：</p>
+<p style="font-family:monospace;color:#f0e442">ACGTACGTACGTACGTACGTA&nbsp;&nbsp;&nbsp;(从第1个开始)<br>&nbsp;CGTACGTACGTACGTACGTAC&nbsp;&nbsp;&nbsp;(从第2个开始)<br>&nbsp;&nbsp;GTACGTACGTACGTACGTACG&nbsp;&nbsp;&nbsp;(从第3个开始)</p>
+<p>一路滑过去，每滑一次得到一个新的 21 字母串。<b>这就是一个「21 字母组合」（也叫 21-mer）。</b></p>
+
+<p style="color:#00d4ff;font-weight:bold;margin-top:20px">概念二：什么是「出现了几次」</p>
+<p>测序仪把 DNA 打碎读出来，每条碎片也是 ACGT 的串。你对每条碎片也滑窗截 21 个字母。</p>
+<p>然后<b>数每种 21 字母串在所有碎片里一共出现了多少次</b>。这就是「出现次数」。</p>
+<p>如果基因组被覆盖了 30 层（每段序列平均被读了 30 遍），那一段正常的序列对应的 21 字母组合就应该出现约 30 次。</p>
+
+<p style="color:#00d4ff;font-weight:bold;margin-top:20px">概念三：这张表的横轴和纵轴到底是什么</p>
+<p>一个基因组有<b>几亿种</b>不同的 21 字母组合。你不可能在图上画几亿个点。</p>
+<p>所以这张表<b>不是「每种组合各出现几次」</b>，而是<b>按出现次数分组</b>：</p>
+<div class="formula" style="text-align:left;font-size:14px;line-height:2">
+出现 1 次的组合：有 8 亿种<br>
+出现 2 次的组合：有 1.2 亿种<br>
+出现 3 次的组合：有 5000 万种<br>
+...<br>
+出现 30 次的组合：有 2000 万种 ← 这里最多<br>
+...<br>
+</div>
+<p><span class="highlight">横轴 = 出现了几次（1, 2, 3, ... 200）</span></p>
+<p><span class="highlight">纵轴 = 有多少种组合恰好出现了这么多次</span></p>
+<p>这就是「直方图」——把所有组合按出现次数分桶，看每桶里有多少种。</p>
+</div>
+
+<div class="arrow">⬇️ 搞清楚这三个概念之后，往下看</div>
+
+<!-- 第一步 -->
+<div class="step">
+<h2>第一步：你拿到的数据长这样</h2>
+<p>上面那张直方图画出来就是这条曲线。横轴是出现次数，纵轴是组合种数。</p>
+<canvas id="c1" width="800" height="350"></canvas>
+<p>你看到的是一条<span class="highlight">混在一起的曲线</span>。它不是一个尖——因为在出现 1 次、15 次、30 次、60 次附近各有一堆组合。</p>
+</div>
+
+<div class="arrow">⬇️ 工具要做的事：把这一条曲线拆回四段</div>
+
+<!-- 第二步 -->
+<div class="step">
+<h2>第二步：四段分别是什么</h2>
+<p>这条混合曲线 = 四段各自独立的隆起加起来。每段代表一类序列：</p>
+<div class="controls">
+<button id="btn_all" class="active" onclick="showComponents('all')">全部叠加（你看到的）</button>
+<button id="btn_err" onclick="showComponents('err')">第①段：错误</button>
+<button id="btn_het" onclick="showComponents('het')">第②段：杂合</button>
+<button id="btn_hom" onclick="showComponents('hom')">第③段：纯合</button>
+<button id="btn_rep" onclick="showComponents('rep')">第④段：重复</button>
+</div>
+<canvas id="c2" width="800" height="350"></canvas>
+<div class="legend">
+<span><span class="dot" style="background:#ff6b6b"></span> 错误（出现 1-2 次的组合）</span>
+<span><span class="dot" style="background:#f0e442"></span> 杂合（出现 ≈15 次的组合）</span>
+<span><span class="dot" style="background:#56b4e9"></span> 纯合（出现 ≈30 次的组合）</span>
+<span><span class="dot" style="background:#51cf66"></span> 重复（出现 ≈60+ 次的组合）</span>
+</div>
+<p>点上面的按钮，一次只看一段，看它们怎么拼成那条混合曲线。</p>
+<p style="margin-top:15px;color:#00d4ff;font-weight:bold">这四类是怎么确定的？不是看序列内容，是看出现次数：</p>
+<p>假设覆盖深度 = 30 次：</p>
+<p>• 出现 1-2 次 → 真序列不可能只出现 1 次，所以是测序仪打错了 → <span style="color:#ff6b6b">错误</span></p>
+<p>• 出现约 15 次 → 正常应该 30 次，只有一半 → 你两条染色体在这里不一样，各占一半 → <span style="color:#f0e442">杂合</span></p>
+<p>• 出现约 30 次 → 正常 → <span style="color:#56b4e9">纯合</span></p>
+<p>• 出现约 60 次以上 → 是正常两倍 → 这段序列在基因组里重复出现了多份 → <span style="color:#51cf66">重复</span></p>
+</div>
+
+<!-- 第三步 -->
+<div class="step">
+<h2>第三步：怎么从四段算出基因组大小</h2>
+<p>工具拆出四段后，每段知道两件事：<b>峰在哪（= 层数）</b>和<b>峰下面积（= 有多少种序列）</b>。</p>
+<div class="formula">
+基因组大小 = 所有 k-mer 总数 ÷ 纯合峰的位置（层数）
+</div>
+<p>具体：</p>
+<p>• 纯合峰位置 = 30 → 说明每句话平均被剪出 30 张纸条</p>
+<p>• 所有 k-mer 总数 = 35 亿个</p>
+<p>• 基因组大小 = 35 亿 ÷ 30 = <span class="good">1.17 亿个字母</span></p>
+<p>同时：</p>
+<p>• 杂合峰有多高 → <span class="good">杂合度</span></p>
+<p>• 重复峰的面积有多大 → <span class="good">重复比例</span></p>
+<p>• 峰的位置比例关系 → <span class="good">几倍体</span></p>
+</div>
+
+<!-- 第四步 -->
+<div class="step">
+<h2>第四步：什么时候会拆错（"初值选错"）</h2>
+<p>工具需要知道"纯合峰大概在哪"作为起点。原代码的做法：<b>找曲线最高点，认为那就是纯合峰。</b></p>
+<p>正常数据没问题（纯合峰确实最高）：</p>
+<canvas id="c3a" width="800" height="280"></canvas>
+<p>但如果错误特别多（比如长读长数据），<span class="highlight">错误峰比纯合峰还高</span>：</p>
+<canvas id="c3b" width="800" height="280"></canvas>
+<p>工具把最高点（其实是错误峰）当成了纯合峰的位置。从错误起点拆出来的结果：</p>
+<p>• 把错误峰当成了杂合峰 → <span class="highlight">杂合度被高估</span></p>
+<p>• 把真正的杂合峰当成了纯合峰 → <span class="highlight">层数被低估 → 基因组长度被高估</span></p>
+<p>工具报告"拆完了，收敛了"，分数也好看——<span class="highlight">但它把四段各自代表谁搞混了</span>。</p>
+</div>
+
+<!-- 第五步 -->
+<div class="step">
+<h2>第五步：我们怎么修</h2>
+<p>原代码：只从一个起点拆一次，拆到哪算哪。</p>
+<p>我们的做法：</p>
+<p>① <b>多试几个起点</b>——从不同的"纯合峰位置"出发各拆一次，选拆出来最贴合的那个方案。</p>
+<p>② <b>拆完之后检查</b>——如果所有方案都拆不出一个好结果，直接告诉用户"这份数据用这个模型拆不了"，而不是硬给一个数。</p>
+<p>③ <b>把"没收敛"写进结果文件</b>——原代码内部已经知道没收敛，但不告诉用户。</p>
+</div>
+
+<script>
+// 生成四段负二项分布形状的隆起
+function nbinom(x, mu, size) {
+  // 简化的负二项概率质量函数（用于画图，不需要归一化到精确值）
+  if (x < 0) return 0;
+  let p = size / (size + mu);
+  let r = size;
+  let logProb = lgamma(x + r) - lgamma(r) - lgamma(x + 1) + r * Math.log(p) + x * Math.log(1 - p);
+  return Math.exp(logProb);
+}
+function lgamma(x) {
+  // Stirling approximation for log gamma
+  if (x <= 0) return 0;
+  let c = [76.18009172947141, -86.50532032941678, 24.01409824083091,
+           -1.231739572450155, 0.1208650973866179e-2, -0.5395239384953e-5];
+  let y = x, tmp = x + 5.5;
+  tmp -= (x + 0.5) * Math.log(tmp);
+  let ser = 1.000000000190015;
+  for (let j = 0; j < 6; j++) ser += c[j] / ++y;
+  return -tmp + Math.log(2.5066282746310005 * ser / x);
+}
+
+function makePeak(mu, size, height) {
+  let pts = [];
+  for (let x = 0; x <= 250; x++) {
+    pts.push(nbinom(x, mu, size) * height);
+  }
+  return pts;
+}
+
+// 四段参数
+const peaks = {
+  err: makePeak(1.5, 3, 3800000),
+  het: makePeak(20, 15, 1200000),
+  hom: makePeak(40, 30, 3200000),
+  rep: makePeak(80, 20, 800000),
+};
+const colors = { err: '#ff6b6b', het: '#f0e442', hom: '#56b4e9', rep: '#51cf66' };
+
+function drawCurve(canvasId, datasets, opts = {}) {
+  const c = document.getElementById(canvasId);
+  const ctx = c.getContext('2d');
+  const W = c.width, H = c.height;
+  const pad = { t: 30, r: 30, b: 50, l: 70 };
+  ctx.clearRect(0, 0, W, H);
+
+  let allPts = [];
+  datasets.forEach(d => { allPts = allPts.concat(d.pts); });
+  const maxY = opts.maxY || Math.max(...allPts) * 1.1;
+  const maxX = 250;
+
+  function px(x) { return pad.l + (x / maxX) * (W - pad.l - pad.r); }
+  function py(y) { return H - pad.b - (y / maxY) * (H - pad.t - pad.b); }
+
+  // axes
+  ctx.strokeStyle = '#555'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(pad.l, py(0)); ctx.lineTo(px(maxX), py(0)); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(px(0), pad.t); ctx.lineTo(px(0), py(0)); ctx.stroke();
+
+  // labels
+  ctx.fillStyle = '#aaa'; ctx.font = '13px sans-serif'; ctx.textAlign = 'center';
+  for (let x = 0; x <= 250; x += 50) { ctx.fillText(x, px(x), py(0) + 20); }
+  ctx.fillText('出现次数（层数）', (pad.l + px(maxX)) / 2, H - 8);
+  ctx.save(); ctx.translate(15, H / 2); ctx.rotate(-Math.PI / 2);
+  ctx.fillText('有多少种组合', 0, 0); ctx.restore();
+
+  // draw each dataset
+  datasets.forEach(d => {
+    ctx.strokeStyle = d.color; ctx.lineWidth = d.width || 2.5;
+    if (d.dash) ctx.setLineDash(d.dash); else ctx.setLineDash([]);
+    ctx.globalAlpha = d.alpha || 1;
+    ctx.beginPath();
+    for (let x = 0; x <= maxX; x++) {
+      if (x === 0) ctx.moveTo(px(x), py(d.pts[x]));
+      else ctx.lineTo(px(x), py(d.pts[x]));
+    }
+    ctx.stroke();
+    ctx.globalAlpha = 1; ctx.setLineDash([]);
+  });
+
+  // annotations
+  if (opts.annotations) {
+    opts.annotations.forEach(a => {
+      ctx.fillStyle = a.color || '#fff'; ctx.font = 'bold 13px sans-serif'; ctx.textAlign = 'center';
+      ctx.fillText(a.text, px(a.x), py(a.y) - 10);
+      if (a.arrow) {
+        ctx.strokeStyle = a.color || '#fff'; ctx.lineWidth = 1; ctx.setLineDash([3,3]);
+        ctx.beginPath(); ctx.moveTo(px(a.x), py(a.y) - 5); ctx.lineTo(px(a.x), py(0)); ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    });
+  }
+}
+
+// Step 1: the mixed curve
+drawCurve('c1', [{ pts: peaks.err.map((v,i) => v + peaks.het[i] + peaks.hom[i] + peaks.rep[i]), color: '#56b4e9', width: 3 }],
+  { annotations: [{ x: 40, y: 3200000, text: '← 最高点（纯合峰）', color: '#56b4e9', arrow: true }] });
+
+// Step 2: interactive components
+let currentView = 'all';
+function showComponents(view) {
+  currentView = view;
+  document.querySelectorAll('.controls button').forEach(b => b.classList.remove('active'));
+  document.getElementById('btn_' + view).classList.add('active');
+
+  let datasets = [];
+  if (view === 'all') {
+    datasets = [
+      { pts: peaks.err.map((v,i) => v + peaks.het[i] + peaks.hom[i] + peaks.rep[i]), color: '#ffffff', width: 3 },
+    ];
+    // also show individual in faded
+    Object.keys(peaks).forEach(k => {
+      datasets.push({ pts: peaks[k], color: colors[k], width: 1.5, alpha: 0.5, dash: [4,4] });
+    });
+  } else {
+    datasets = [
+      { pts: peaks.err.map((v,i) => v + peaks.het[i] + peaks.hom[i] + peaks.rep[i]), color: '#ffffff', width: 1.5, alpha: 0.3 },
+      { pts: peaks[view], color: colors[view], width: 3.5 },
+    ];
+  }
+  drawCurve('c2', datasets);
+}
+showComponents('all');
+
+// Step 4a: normal case
+drawCurve('c3a', [
+  { pts: peaks.err.map((v,i) => v + peaks.het[i] + peaks.hom[i] + peaks.rep[i]), color: '#56b4e9', width: 2.5 },
+], { annotations: [
+  { x: 40, y: 3200000, text: '最高点 = 纯合峰 ✓ 起点正确', color: '#51cf66', arrow: true },
+  { x: 1.5, y: 3800000, text: '错误', color: '#ff6b6b' },
+  { x: 20, y: 1200000, text: '杂合', color: '#f0e442' },
+  { x: 80, y: 800000, text: '重复', color: '#51cf66' },
+]});
+
+// Step 4b: error case - error peak is taller
+const peaksBad = {
+  err: makePeak(1.5, 3, 5000000),   // 错误峰更高！
+  het: makePeak(20, 15, 1000000),
+  hom: makePeak(40, 30, 2500000),
+  rep: makePeak(80, 20, 600000),
+};
+drawCurve('c3b', [
+  { pts: peaksBad.err.map((v,i) => v + peaksBad.het[i] + peaksBad.hom[i] + peaksBad.rep[i]), color: '#ff6b6b', width: 2.5 },
+], { annotations: [
+  { x: 1.5, y: 5000000, text: '最高点 = 错误峰！工具以为这是纯合峰 ✗', color: '#ff6b6b', arrow: true },
+  { x: 40, y: 2500000, text: '真正的纯合峰（被忽略了）', color: '#56b4e9' },
+]});
+</script>
+
+</body>
+</html>
