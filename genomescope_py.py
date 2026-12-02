@@ -2,8 +2,20 @@
 """GenomeScope v1 - Python rewrite. Drop-in replacement for genomescope.R."""
 import sys, os, math
 import numpy as np
+import matplotlib
+matplotlib.use("Agg")  # headless: no display needed
+import matplotlib.pyplot as plt
 from scipy.stats import nbinom
 from scipy.optimize import curve_fit, brentq
+
+# Plot colors matching R source (ggplot2 okabe-ito palette)
+COLOR_BGCOLOR  = "#d3d3d3"    # "light grey"
+COLOR_HIST     = "#56B4E9"
+COLOR_4PEAK    = "black"
+COLOR_2PEAK    = "#F0E442"
+COLOR_ERRORS   = "#D55E00"
+COLOR_KMERPEAK = "black"
+COLOR_COVTHRES = "red"
 
 # Constants matching R source
 NUM_ROUNDS = 4
@@ -325,6 +337,116 @@ def detect_anomalies(x, y, popt, perr, k, readlength):
     return findings
 
 
+# ---------- Plots (matching R's report_results) ----------
+def make_plots(outdir, x_orig, y_orig, x_fit, y_fit, pred, unique_hist,
+               error_kmers, error_xcutoff_ind, first_zero,
+               akcov, amlen, ahet, adups, err_lo, total_len_lo, unique_len_lo,
+               k, max_cov_len):
+    """Render plot.png (linear, zoomed) and plot.log.png (log-log, full)."""
+    # Zoom limits (R logic: ignore first TYPICAL_ERROR positions)
+    start = int(np.argmin(y_orig[:TYPICAL_ERROR]))
+    zoomy = y_orig[start:]
+    y_limit = float(np.max(zoomy)) * 1.1
+    x_limit = float(x_fit[np.argmax(y_fit[start:])]) * 3 if len(y_fit[start:]) else 500
+    if np.min(zoomy) > zoomy[0]:
+        below = np.where(zoomy < zoomy[0])[0]
+        if len(below) >= 2:
+            x_limit = max(float(zoomy[below[1]]), 600.0)
+    x_limit = max(akcov * 5.1, x_limit)
+
+    # Subtitle with key stats (matches R title)
+    stat_line = (f"\nlen: {int(round(total_len_lo)):,} bp"
+                 f"  uniq: {100 * unique_len_lo / total_len_lo:.3f}%"
+                 f"  het: {100 * ahet:.3f}%"
+                 f"  kcov: {akcov:.3f}"
+                 f"  err: {100 * err_lo:.3f}%"
+                 f"  dup: {adups:.3f}%"
+                 f"  k: {int(k)}")
+
+    # error curve aligned to x values (clip to first_zero+error window)
+    err_x = x_fit[:error_xcutoff_ind]
+    err_y = np.maximum(error_kmers, 1e-10)  # avoid log(0)
+    # model curves truncated at the first_zero point (R uses x past first_zero)
+    fit_x = x_fit[first_zero:]
+    fit_pred = pred[first_zero:]
+    fit_unique = unique_hist[first_zero:]
+
+    legend_labels = ["observed", "full model", "unique sequence",
+                     "errors", "kmer-peaks"]
+
+    def _draw(ax, log_scale):
+        if log_scale:
+            ax.set_xscale("log")
+            ax.set_yscale("log")
+            xmin, xmax = 1, max(x_orig) * 10
+            ax.set_xlim(xmin, xmax)
+        else:
+            ax.set_xlim(0, x_limit)
+            ax.set_ylim(0, y_limit)
+        # histogram as vertical stem lines
+        ax.vlines(x_orig, 0, np.maximum(y_orig, 1e-10) if log_scale else y_orig,
+                  colors=COLOR_HIST, linewidth=1.5, zorder=2)
+        # kmer-peak markers at akcov * 1..4
+        for mult in (1, 2, 3, 4):
+            ax.axvline(akcov * mult, color=COLOR_KMERPEAK, linestyle="--",
+                       linewidth=1, zorder=3)
+        # model overlays (skip first_zero errors region for full model)
+        ax.plot(fit_x, np.maximum(fit_pred, 1e-10) if log_scale else fit_pred,
+                color=COLOR_4PEAK, linewidth=2, zorder=4)
+        ax.plot(fit_x, np.maximum(fit_unique, 1e-10) if log_scale else fit_unique,
+                color=COLOR_2PEAK, linewidth=2, zorder=4)
+        ax.plot(err_x, np.maximum(err_y, 1e-10) if log_scale else err_y,
+                color=COLOR_ERRORS, linewidth=2, zorder=4)
+        # maxCovGenomeLen cap marker (R draws red dashed line when truncated)
+        if max_cov_len > 0:
+            ax.axvline(max_cov_len, color=COLOR_COVTHRES, linestyle="--",
+                       linewidth=2, zorder=5)
+        ax.set_xlabel("Coverage", fontsize=11)
+        ax.set_ylabel("Frequency", fontsize=11)
+        ax.set_title("GenomeScope Profile" + stat_line, fontsize=9)
+
+    # --- Linear plot ---
+    fig, ax = plt.subplots(figsize=(6.7, 6.7), dpi=300)
+    ax.set_facecolor(COLOR_BGCOLOR)
+    _draw(ax, log_scale=False)
+    h1 = ax.vlines([], 0, 1, colors=COLOR_HIST, linewidth=1.5)
+    h2, = ax.plot([], [], color=COLOR_4PEAK, linewidth=2)
+    h3, = ax.plot([], [], color=COLOR_2PEAK, linewidth=2)
+    h4, = ax.plot([], [], color=COLOR_ERRORS, linewidth=2)
+    h5 = ax.axvline(akcov, color=COLOR_KMERPEAK, linestyle="--", linewidth=1)
+    handles = [h1, h2, h3, h4, h5]
+    labels = list(legend_labels)
+    if max_cov_len > 0:
+        h6 = ax.axvline(max_cov_len, color=COLOR_COVTHRES, linestyle="--", linewidth=2)
+        handles.append(h6)
+        labels.append("cov-threshold")
+    ax.legend(handles, labels, loc="upper right", fontsize=7, framealpha=1)
+    fig.tight_layout()
+    fig.savefig(os.path.join(outdir, "plot.png"))
+    plt.close(fig)
+
+    # --- Log-log plot (full range) ---
+    fig, ax = plt.subplots(figsize=(6.7, 6.7), dpi=300)
+    ax.set_facecolor(COLOR_BGCOLOR)
+    _draw(ax, log_scale=True)
+    h1 = ax.vlines([], 1e-10, 1, colors=COLOR_HIST, linewidth=1.5)
+    h2, = ax.plot([], [], color=COLOR_4PEAK, linewidth=2)
+    h3, = ax.plot([], [], color=COLOR_2PEAK, linewidth=2)
+    h4, = ax.plot([], [], color=COLOR_ERRORS, linewidth=2)
+    h5 = ax.axvline(akcov, color=COLOR_KMERPEAK, linestyle="--", linewidth=1)
+    handles = [h1, h2, h3, h4, h5]
+    labels = list(legend_labels)
+    if max_cov_len > 0:
+        h6 = ax.axvline(max_cov_len, color=COLOR_COVTHRES,
+                        linestyle="--", linewidth=2)
+        handles.append(h6)
+        labels.append("cov-threshold")
+    ax.legend(handles, labels, loc="upper right", fontsize=7, framealpha=1)
+    fig.tight_layout()
+    fig.savefig(os.path.join(outdir, "plot.log.png"))
+    plt.close(fig)
+
+
 def analyze(histfile, k, readlength, outdir, max_cov_len=-1):
     """Main pipeline mirroring genomescope.R."""
     os.makedirs(outdir, exist_ok=True)
@@ -606,8 +728,18 @@ def analyze(histfile, k, readlength, outdir, max_cov_len=-1):
         for r in recs:
             f.write(f"  {r}\n")
 
+    # --- Plots: plot.png + plot.log.png (like the R version) ---
+    try:
+        make_plots(outdir, x_orig, y_orig, x_fit, y_fit, pred, unique_hist,
+                   error_kmers, error_xcutoff_ind, first_zero,
+                   akcov, amlen, ahet, adups, err_lo, total_len_lo, unique_len_lo,
+                   k, max_cov_len)
+    except Exception as e:
+        print(f"WARNING: plotting failed: {e}", file=sys.stderr)
+
     print(f"Done. Results in {outdir}/summary.txt")
     print(f"Diagnostics in {outdir}/diagnostics.txt")
+    print(f"Plots in {outdir}/plot.png, {outdir}/plot.log.png")
 
 if __name__ == "__main__":
     if len(sys.argv) < 5:
