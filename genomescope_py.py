@@ -148,7 +148,7 @@ def percentage_format(val):
 def bp_format(val):
     return f"{int(round(val)):,} bp"
 
-def analyze(histfile, k, readlength, outdir):
+def analyze(histfile, k, readlength, outdir, max_cov_len=-1):
     """Main pipeline mirroring genomescope.R."""
     os.makedirs(outdir, exist_ok=True)
 
@@ -163,60 +163,112 @@ def analyze(histfile, k, readlength, outdir):
     x_orig = data[:, 0].astype(float)
     y_orig = data[:, 1].astype(float)
 
+    # Cap at max_cov_len (matching R's maxCovGenomeLen, 5th CLI arg)
+    if max_cov_len > 0:
+        cap_mask = x_orig <= max_cov_len
+        x_orig = x_orig[cap_mask]
+        y_orig = y_orig[cap_mask]
+
     # Find start: local minimum in first TYPICAL_ERROR positions
     start = int(np.argmin(y_orig[:TYPICAL_ERROR]))
 
-    best_result = None  # (popt, perr, score, x_fitted, y_fitted)
-    best_fitted = None  # (x, y) from the best round
+    # --- Step 2: Multi-start candidate generation ---
+    def find_local_maxima(x, y, top_n=3):
+        """Return up to top_n candidate x-positions from local peaks (highest first)."""
+        peaks = []  # (x_val, y_val)
+        max_y = np.max(y)
+        for i in range(1, len(y) - 1):
+            if y[i] > y[i-1] and y[i] > y[i+1] and y[i] > max_y * 0.01:
+                peaks.append((x[i], y[i]))
+        # Sort by height (highest first), deduplicate by x position
+        peaks.sort(key=lambda p: -p[1])
+        seen = set()
+        out = []
+        for xv, _ in peaks:
+            if xv not in seen:
+                seen.add(xv)
+                out.append(xv)
+            if len(out) >= top_n:
+                break
+        return out
 
-    for rnd in range(NUM_ROUNDS):
-        # Trim from start onward
-        x = x_orig[start:]
-        y = y_orig[start:]
+    def try_fit_and_update(x, y, est_kmercov, num_of_reads):
+        """Run one fit, return (popt, perr, score) or None."""
+        est_cov = est_kmercov * readlength / (readlength - k)
+        est_length = num_of_reads * readlength / est_cov if est_cov > 0 else 1e8
+        r = fit_4peak(x, y, k, est_kmercov, est_length)
+        result = eval_model(r, None, x_orig, y_orig, k)
+        return result if result[0] is not None else None
 
-        # Estimate initial values
-        max_idx = np.argmax(y)
-        est_kmercov1 = x[max_idx]
-        num_of_reads = np.sum(x * y) / (readlength - k + 1)
-        est_cov1 = est_kmercov1 * readlength / (readlength - k)
-        est_length1 = num_of_reads * readlength / est_cov1 if est_cov1 > 0 else 1e8
+    def maybe_update_best(new, old):
+        """Return new if it's better, else old."""
+        if new is None:
+            return old
+        if old is None:
+            return new
+        ns, os_ = new[2]["all"], old[2]["all"]
+        pdiff = abs(ns - os_) / max(ns, os_, 1e-30)
+        if pdiff < SCORE_CLOSE:
+            het_new, het_old = new[0][1], old[0][1]
+            if het_old * SCORE_HET_FOLD_DIFFERENCE < het_new:
+                return new
+            elif het_new * SCORE_HET_FOLD_DIFFERENCE < het_old:
+                return old
+        return new if ns < os_ else old
 
-        # Fit 1: use max peak as coverage estimate
-        r1 = fit_4peak(x, y, k, est_kmercov1, est_length1)
-        # Fit 2: use half
-        est_kmercov2 = est_kmercov1 / 2
-        est_cov2 = est_kmercov2 * readlength / (readlength - k)
-        est_length2 = num_of_reads * readlength / est_cov2 if est_cov2 > 0 else 1e8
-        r2 = fit_4peak(x, y, k, est_kmercov2, est_length2)
+    best_result = None
+    FAST_OK = 0.99  # only skip multi-start if nearly perfect (model fit >99%)
 
-        result = eval_model(r1, r2, x_orig, y_orig, k)
-        if result[0] is not None:
-            popt, perr, score = result
-            update = False
-            if best_result is None:
-                update = True
-            else:
-                prev_score = best_result[2]["all"]
-                pdiff = abs(score["all"] - prev_score) / max(score["all"], prev_score, 1e-30)
-                if pdiff < SCORE_CLOSE:
-                    het_new, het_best = popt[1], best_result[0][1]
-                    if het_best * SCORE_HET_FOLD_DIFFERENCE < het_new:
-                        update = True
-                    elif het_new * SCORE_HET_FOLD_DIFFERENCE < het_best:
-                        pass
-                    elif score["all"] < prev_score:
-                        update = True
-                elif score["all"] < prev_score:
-                    update = True
-            if update:
-                best_result = (popt, perr, score)
-                best_fitted = (x, y)
+    x0 = x_orig[start:]
+    y0 = y_orig[start:]
+    num0 = np.sum(x0 * y0) / (readlength - k + 1)
+    peak0 = x0[np.argmax(y0)]
 
-        start += START_SHIFT
+    # Fast path: global max + half (original strategy, 1 round)
+    for cov_try in [peak0, peak0 / 2]:
+        if cov_try < 2:
+            continue
+        best_result = maybe_update_best(try_fit_and_update(x0, y0, cov_try, num0), best_result)
+    if best_result and best_result[2]["allscore"] >= FAST_OK:
+        pass  # good enough, skip expanded search
+    else:
+        # Expanded: local maxima candidates + fallback rounds
+        candidates = find_local_maxima(x0, y0)
+        for cov_base in candidates:
+            for cov_try in [cov_base, cov_base / 2]:
+                if cov_try < 2:
+                    continue
+                best_result = maybe_update_best(try_fit_and_update(x0, y0, cov_try, num0), best_result)
+        # Fallback: shift start (original NUM_ROUNDS logic, reduced to 2)
+        s2 = start + START_SHIFT
+        for _ in range(2):
+            xr = x_orig[s2:]
+            yr = y_orig[s2:]
+            numr = np.sum(xr * yr) / (readlength - k + 1)
+            peakr = xr[np.argmax(yr)]
+            for cov_try in [peakr, peakr / 2]:
+                if cov_try < 2:
+                    continue
+                best_result = maybe_update_best(try_fit_and_update(xr, yr, cov_try, numr), best_result)
+            s2 += START_SHIFT
 
-    if best_result is None:
+    # --- Step 2: Quality gate ---
+    QUALITY_THRESHOLD = 0.70  # Model Fit must be > 70%
+    convergence_status = "FAILED"
+    if best_result is not None:
+        if best_result[2]["allscore"] >= QUALITY_THRESHOLD:
+            convergence_status = "OK"
+        else:
+            convergence_status = f"UNRELIABLE (fit={best_result[2]['allscore']*100:.1f}%)"
+
+    if best_result is None or convergence_status == "FAILED":
         with open(os.path.join(outdir, "summary.txt"), "w") as f:
-            f.write("GenomeScope version 1.0 (python)\nFailed to converge\n")
+            f.write("GenomeScope version 1.0 (python)\n")
+            f.write(f"Convergence: {convergence_status}\n")
+            if best_result is not None:
+                f.write("Best fit found but below quality threshold. Results may be inaccurate.\n")
+                f.write(f"  Heterozygosity estimate: {best_result[0][1]*100:.4f}%\n")
+                f.write(f"  Model Fit: {best_result[2]['allscore']*100:.2f}%\n")
         return
     
     popt, perr, score = best_result
@@ -305,6 +357,7 @@ def analyze(histfile, k, readlength, outdir):
     with open(summary_path, "w") as f:
         f.write("GenomeScope version 1.0 (python)\n")
         f.write(f"k = {int(k)}\n")
+        f.write(f"Convergence: {convergence_status}\n")
         f.write("\n")
         f.write(f"{'property':<30}{'min':<18}{'max':<18}\n")
         f.write(f"{'Heterozygosity':<30}{percentage_format(het_lo):<18}{percentage_format(het_hi):<18}\n")
@@ -327,6 +380,7 @@ def analyze(histfile, k, readlength, outdir):
 
 if __name__ == "__main__":
     if len(sys.argv) < 5:
-        print("USAGE: python genomescope_py.py <histfile> <k> <readlength> <outdir>")
+        print("USAGE: python genomescope_py.py <histfile> <k> <readlength> <outdir> [max_cov_len]")
         sys.exit(1)
-    analyze(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4])
+    max_cov = int(sys.argv[5]) if len(sys.argv) >= 6 else -1
+    analyze(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], max_cov)
