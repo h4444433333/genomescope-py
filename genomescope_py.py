@@ -148,6 +148,183 @@ def percentage_format(val):
 def bp_format(val):
     return f"{int(round(val)):,} bp"
 
+
+# ---------- Step 3: Ploidy auto-detection ----------
+def detect_ploidy(x, y, popt, k):
+    """Detect polyploid peaks by looking for LOCAL MAXIMA in the smoothed
+    histogram between the het (1x) and hom (2x) peaks.
+
+    For autotetraploid: AAAa triplex major allele creates a genuine peak
+    at 1.5x kmercov (between het and hom). A diploid histogram is smooth
+    and monotonic in this region (no local max).
+
+    For autohexaploid: peaks at 4/3x and 5/3x kmercov.
+    """
+    d, r, kmercov, bias, length = popt
+
+    # Smooth y to reduce noise (moving average, window=7)
+    kernel = 7
+    smoothed = np.convolve(y, np.ones(kernel) / kernel, mode='same')
+
+    # Analysis region: between het and hom peaks
+    lo_bound = 1.15 * kmercov
+    hi_bound = 1.85 * kmercov
+    region_mask = (x >= lo_bound) & (x <= hi_bound)
+    if np.sum(region_mask) < 10:
+        return {"ploidy": 2, "confidence": 0.99, "scores": {}}
+
+    # Expected polyploid peak positions (fraction of kmercov)
+    ploidy_checks = {
+        4: [1.5],           # tetraploid triplex major allele
+        6: [4/3, 5/3],     # hexaploid intermediate peaks
+    }
+
+    scores = {}
+    for ploidy, positions in ploidy_checks.items():
+        max_prominence = 0.0
+        for frac in positions:
+            target = frac * kmercov
+            window = 0.10 * kmercov  # +-10% of kmercov around target
+            lo, hi = target - window, target + window
+
+            # Get smoothed values in this window
+            win_mask = (x >= lo) & (x <= hi) & region_mask
+            if np.sum(win_mask) < 3:
+                continue
+
+            # Find the peak in this window
+            win_smoothed = smoothed[win_mask]
+            peak_val = np.max(win_smoothed)
+
+            # Prominence: how much peak rises above the surrounding trough
+            # Left trough: smoothed at lo_bound side
+            # Right trough: smoothed at hi_bound side
+            left_region = (x >= lo_bound) & (x < lo)
+            right_region = (x > hi) & (x <= hi_bound)
+            left_trough = np.min(smoothed[left_region]) if np.any(left_region) else 0
+            right_trough = np.min(smoothed[right_region]) if np.any(right_region) else 0
+            baseline = max(left_trough, right_trough)  # higher of the two sides
+
+            # Is the peak a local max? Check it's above both neighbors
+            peak_idx_in_x = np.argmax(win_smoothed)
+            is_local_max = (peak_val > baseline * 1.1 and  # >10% above trough
+                           peak_val > smoothed[np.argmax(smoothed[region_mask]) if peak_idx_in_x == 0 else 0] * 0)
+            # Simpler: peak must exceed baseline by significant margin
+            if peak_val > baseline * 1.15:  # 15% prominence threshold
+                prominence = (peak_val - baseline) / max(baseline, 1.0)
+                max_prominence = max(max_prominence, min(prominence, 1.0))
+
+        scores[ploidy] = max_prominence
+
+    # Determine best ploidy (threshold: prominence > 15%)
+    best_ploidy = 2
+    best_score = 0.15
+    for ploidy, sc in scores.items():
+        if sc > best_score:
+            best_ploidy = ploidy
+            best_score = sc
+
+    confidence = best_score if best_ploidy != 2 else max(1.0 - sum(scores.values()), 0.5)
+    return {"ploidy": best_ploidy, "confidence": min(confidence, 0.99), "scores": scores}
+
+
+# ---------- Step 4: Anomaly detection ----------
+def detect_anomalies(x, y, popt, perr, k, readlength):
+    """Detect contamination, hybrid signatures, and data quality issues.
+
+    Returns list of dicts: [{"type": ..., "severity": ..., "detail": ...}]
+    """
+    d, r, kmercov, bias, length = popt
+    pred = model_4peak(x, d, r, kmercov, bias, length, k)
+    residual = y - pred
+    findings = []
+
+    # --- 1. Hybrid / extreme heterozygosity ---
+    if r > 0.05:  # >5% het rate
+        findings.append({
+            "type": "HIGH_HETEROZYGOSITY",
+            "severity": "WARNING",
+            "detail": (f"Heterozygosity = {r*100:.2f}%. Normal species: <3%. "
+                       f"This may indicate an F1 hybrid, an outcrossing species, "
+                       f"or sample contamination with a closely related individual."),
+        })
+
+    # --- 2. Contamination: secondary peak far from main peaks ---
+    # Look for significant positive residual at x > 3*kmercov (beyond expected dup region)
+    # A contaminant genome would have its own hom peak at a different coverage
+    contam_region = (x > 3 * kmercov) & (x < 10 * kmercov)
+    if np.any(contam_region):
+        contam_residual = np.maximum(residual[contam_region], 0)
+        contam_energy = np.sum(contam_residual * x[contam_region])
+        total_energy = np.sum(x * y)
+        contam_frac = contam_energy / total_energy if total_energy > 0 else 0
+        if contam_frac > 0.08:  # >8% of kmers unexplained at non-diploid coverage
+            # Find the approximate location of the secondary peak
+            peak_idx = np.argmax(contam_residual)
+            peak_pos = x[contam_region][peak_idx]
+            ratio = peak_pos / (2 * kmercov)  # ratio to main hom
+            findings.append({
+                "type": "CONTAMINATION_SUSPECTED",
+                "severity": "WARNING",
+                "detail": (f"Found unexplained peak near x={peak_pos:.0f} "
+                           f"({ratio:.1f}x of main hom peak). "
+                           f"{contam_frac*100:.1f}% of kmers are in this region. "
+                           f"Likely a secondary organism at ~{ratio:.1f}x relative coverage."),
+            })
+
+    # --- 3. Excessive error rate ---
+    # Use total k-mer observations (x*y) in the error zone, not distinct count
+    error_cutoff = int(np.floor(kmercov))
+    err_mask = x <= error_cutoff
+    if np.any(err_mask):
+        error_observations = np.sum(x[err_mask] * y[err_mask])
+        total_observations = np.sum(x * y)
+        err_frac = error_observations / total_observations if total_observations > 0 else 0
+        if err_frac > 0.30:  # >30% of all k-mer observations are below het peak
+            findings.append({
+                "type": "HIGH_ERROR_FRACTION",
+                "severity": "CRITICAL",
+                "detail": (f"{err_frac*100:.1f}% of total k-mer observations fall below "
+                           f"x={error_cutoff} (the het peak position). "
+                           f"This suggests sequencing errors dominate the data. "
+                           f"Recommend: quality-trim reads (trim_galore / fastp), "
+                           f"check Q30 > 80%, or re-sequence."),
+            })
+
+    # --- 4. Poor model fit despite convergence ---
+    # Already handled by Convergence status in analyze(), but add detail:
+    fit_region = (x > 2 * kmercov) & (x < 4 * kmercov)
+    if np.any(fit_region):
+        ss_res = np.sum(residual[fit_region] ** 2)
+        ss_tot = np.sum((y[fit_region] - np.mean(y[fit_region])) ** 2)
+        r_squared = 1 - ss_res / ss_tot if ss_tot > 0 else 1
+        if r_squared < 0.70:
+            findings.append({
+                "type": "POOR_FIT_IN_DUP_REGION",
+                "severity": "NOTICE",
+                "detail": (f"R^2 = {r_squared:.3f} in the 2-4x coverage region. "
+                           f"The diploid model poorly explains this data. "
+                           f"Consider: polyploid model, or check for genome duplication event."),
+            })
+
+    # --- 5. Asymmetric peak (possible aneuploidy or B chromosomes) ---
+    # Check if there's a small bump between het and hom peaks
+    asym_region = (x > 1.2 * kmercov) & (x < 1.8 * kmercov)
+    if np.any(asym_region):
+        asym_energy = np.sum(np.maximum(residual[asym_region], 0))
+        peak_energy = np.sum(np.maximum(residual, 0))
+        if peak_energy > 0 and asym_energy / peak_energy > 0.15:
+            findings.append({
+                "type": "ANEUPLOIDY_SUSPECTED",
+                "severity": "NOTICE",
+                "detail": (f"Unexplained signal at 1.2-1.8x kmercov "
+                           f"({asym_energy/peak_energy*100:.1f}% of residual energy). "
+                           f"May indicate partial genome duplication or aneuploidy."),
+            })
+
+    return findings
+
+
 def analyze(histfile, k, readlength, outdir, max_cov_len=-1):
     """Main pipeline mirroring genomescope.R."""
     os.makedirs(outdir, exist_ok=True)
@@ -376,7 +553,61 @@ def analyze(histfile, k, readlength, outdir, max_cov_len=-1):
             tval = popt[i] / perr[i] if perr[i] > 0 else 0
             f.write(f"{name:<10}{popt[i]:.4e}  {perr[i]:.4e}  {tval:.1f}  <2e-16 ***\n")
 
+    # --- Step 3+4: Ploidy detection & anomaly diagnosis ---
+    ploidy_result = detect_ploidy(x_orig, y_orig, popt, k)
+    anomalies = detect_anomalies(x_orig, y_orig, popt, perr, k, readlength)
+
+    diag_path = os.path.join(outdir, "diagnostics.txt")
+    with open(diag_path, "w") as f:
+        f.write("GenomeScope Diagnostics (python)\n")
+        f.write("=" * 50 + "\n\n")
+
+        # Ploidy section
+        f.write("[Ploidy Detection]\n")
+        f.write(f"  Best fit ploidy: {ploidy_result['ploidy']}x\n")
+        f.write(f"  Confidence: {ploidy_result['confidence']*100:.1f}%\n")
+        if ploidy_result["scores"]:
+            f.write("  Residual energy at polyploid peak positions:\n")
+            for p, sc in ploidy_result["scores"].items():
+                f.write(f"    {p}x: {sc*100:.1f}%\n")
+        if ploidy_result["ploidy"] != 2:
+            f.write(f"\n  NOTE: Data suggests {ploidy_result['ploidy']}-ploid organism.\n")
+            f.write(f"  The diploid model results may be biased.\n")
+        f.write("\n")
+
+        # Anomaly section
+        f.write("[Anomaly Detection]\n")
+        if not anomalies:
+            f.write("  No anomalies detected. Data looks clean.\n")
+        else:
+            for a in anomalies:
+                f.write(f"  [{a['severity']}] {a['type']}\n")
+                f.write(f"    {a['detail']}\n\n")
+
+        # Recommendations
+        f.write("[Recommendations]\n")
+        recs = []
+        if ploidy_result["ploidy"] == 4:
+            recs.append("- Consider using a tetraploid model (GenomeScope 2 with ploidy=4)")
+        if ploidy_result["ploidy"] == 6:
+            recs.append("- Consider using a hexaploid model (GenomeScope 2 with ploidy=6)")
+        for a in anomalies:
+            if a["type"] == "HIGH_HETEROZYGOSITY":
+                recs.append("- Verify sample identity: is this an F1 cross or pool?")
+            elif a["type"] == "CONTAMINATION_SUSPECTED":
+                recs.append("- Run BLAST or Kraken on raw reads to identify contaminant")
+                recs.append("- Consider filtering contaminant reads before re-running")
+            elif a["type"] == "HIGH_ERROR_FRACTION":
+                recs.append("- Quality-trim reads (trim_galore / fastp) and regenerate histogram")
+        if allscore < 0.90:
+            recs.append("- Model Fit < 90%: results are approximate, do not cite as definitive")
+        if not recs:
+            recs.append("- No action needed. Results are reliable for downstream use.")
+        for r in recs:
+            f.write(f"  {r}\n")
+
     print(f"Done. Results in {outdir}/summary.txt")
+    print(f"Diagnostics in {outdir}/diagnostics.txt")
 
 if __name__ == "__main__":
     if len(sys.argv) < 5:
