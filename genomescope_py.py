@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """GenomeScope v1 - Python rewrite. Drop-in replacement for genomescope.R."""
-import sys, os, math
+import sys, os, math, argparse
 import numpy as np
 import matplotlib
 matplotlib.use("Agg")  # headless: no display needed
 import matplotlib.pyplot as plt
 from scipy.stats import nbinom
 from scipy.optimize import curve_fit, brentq
+
+__version__ = "0.1.0"
 
 # Plot colors matching R source (ggplot2 okabe-ito palette)
 COLOR_BGCOLOR  = "#d3d3d3"    # "light grey"
@@ -741,9 +743,26 @@ def analyze(histfile, k, readlength, outdir, max_cov_len=-1):
     print(f"Diagnostics in {outdir}/diagnostics.txt")
     print(f"Plots in {outdir}/plot.png, {outdir}/plot.log.png")
 
+def main():
+    """CLI entry point."""
+    parser = argparse.ArgumentParser(
+        prog="genomescope-py",
+        description="Robust Python rewrite of GenomeScope v1 with auto-ploidy "
+                    "detection and anomaly diagnostics.",
+        epilog="Example: genomescope-py output.hist -k 21 -l 100 -o results/ -c 1000",
+    )
+    parser.add_argument("histfile", help="k-mer histogram from Jellyfish/KMC")
+    parser.add_argument("-k", type=int, required=True, help="k-mer length (e.g. 21)")
+    parser.add_argument("-l", "--readlength", type=int, required=True,
+                        help="sequencing read length (e.g. 100)")
+    parser.add_argument("-o", "--outdir", required=True, help="output directory")
+    parser.add_argument("-c", "--max-cov-len", type=int, default=-1,
+                        help="truncate histogram at this coverage (official eval uses 1000; "
+                             "-1 = no truncation, default)")
+    parser.add_argument("-v", "--version", action="version", version=f"%(prog)s {__version__}")
+    args = parser.parse_args()
+    analyze(args.histfile, args.k, args.readlength, args.outdir, args.max_cov_len)
+
+
 if __name__ == "__main__":
-    if len(sys.argv) < 5:
-        print("USAGE: python genomescope_py.py <histfile> <k> <readlength> <outdir> [max_cov_len]")
-        sys.exit(1)
-    max_cov = int(sys.argv[5]) if len(sys.argv) >= 6 else -1
-    analyze(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], max_cov)
+    main()

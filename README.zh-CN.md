@@ -24,9 +24,10 @@
 jellyfish count -m 21 -s 100M -t 4 -C reads.fastq -o mer_counts.jf
 jellyfish histogram -o output.hist mer_counts.jf
 
-# 2. 运行本项目
-python3 genomescope_py.py output.hist 21 100 results/ 1000
-#                       直方图  k值  读长  输出目录 截断上限
+# 2. 安装与运行
+pip install genomescope-py
+genomescope-py output.hist -k 21 -l 100 -o results/ -c 1000
+#                       直方图  k   读长  输出目录 截断上限
 ```
 
 ## 5 个输出文件
@@ -62,18 +63,27 @@ python3 genomescope_py.py output.hist 21 100 results/ 1000
 - numpy, scipy, matplotlib
 
 ```bash
-pip install numpy scipy matplotlib
+pip install genomescope-py
+```
+
+从源码安装：
+
+```bash
+git clone https://github.com/h4444433333/genomescope-py.git
+cd genomescope-py
+pip install .
 ```
 
 ## 命令行参数
 
 | 参数 | 含义 | 示例 |
 |---|---|---|
-| `<histfile>` | Jellyfish/KMC 直方图文件 | `output.hist` |
-| `<k>` | k-mer 长度 | `21` |
-| `<readlength>` | 测序读长 | `100` |
-| `<outdir>` | 输出目录 | `results/` |
-| `[maxCovLen]` | 截断上限（可选，官方评测用 `1000`；`-1` 不截断） | `1000` |
+| `histfile`（位置参数） | Jellyfish/KMC 直方图文件 | `output.hist` |
+| `-k` | k-mer 长度（必填） | `21` |
+| `-l`, `--readlength` | 测序读长（必填） | `100` |
+| `-o`, `--outdir` | 输出目录（必填） | `results/` |
+| `-c`, `--max-cov-len` | 截断上限（可选，官方评测用 `1000`；`-1` 不截断） | `1000` |
+| `-v`, `--version` | 显示版本号 | |
 
 ## 项目结构
 

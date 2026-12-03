@@ -22,9 +22,10 @@ A robust Python rewrite of [GenomeScope v1](https://github.com/schatzlab/genomes
 jellyfish count -m 21 -s 100M -t 4 -C reads.fastq -o mer_counts.jf
 jellyfish histogram -o output.hist mer_counts.jf
 
-# 2. Run analysis
-python3 genomescope_py.py output.hist 21 100 results/ 1000
-#                       histfile k  readlen outdir maxCovLen
+# 2. Install and run
+pip install genomescope-py
+genomescope-py output.hist -k 21 -l 100 -o results/ -c 1000
+#                       histfile  k   readlen outdir maxCovLen
 ```
 
 ## Output Files
@@ -60,18 +61,27 @@ python3 genomescope_py.py output.hist 21 100 results/ 1000
 - numpy, scipy, matplotlib
 
 ```bash
-pip install numpy scipy matplotlib
+pip install genomescope-py
+```
+
+Or from source:
+
+```bash
+git clone https://github.com/h4444433333/genomescope-py.git
+cd genomescope-py
+pip install .
 ```
 
 ## CLI Arguments
 
 | Argument | Meaning | Example |
 |---|---|---|
-| `<histfile>` | Jellyfish/KMC histogram file | `output.hist` |
-| `<k>` | k-mer length | `21` |
-| `<readlength>` | Sequencing read length | `100` |
-| `<outdir>` | Output directory | `results/` |
-| `[maxCovLen]` | Truncation cap (optional; official eval uses `1000`; `-1` = no cap) | `1000` |
+| `histfile` (positional) | Jellyfish/KMC histogram file | `output.hist` |
+| `-k` | k-mer length (required) | `21` |
+| `-l`, `--readlength` | Sequencing read length (required) | `100` |
+| `-o`, `--outdir` | Output directory (required) | `results/` |
+| `-c`, `--max-cov-len` | Truncation cap (optional; official eval uses `1000`; `-1` = no cap) | `1000` |
+| `-v`, `--version` | Show version and exit | |
 
 ## Project Layout
 
