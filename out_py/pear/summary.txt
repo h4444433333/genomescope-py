@@ -1,0 +1,11 @@
+GenomeScope version 1.0 (python)
+k = 21
+Convergence: OK
+
+property                      min               max               
+Heterozygosity                1.65475%          1.69174%          
+Genome Haploid Length         521,446,849 bp    523,686,629 bp    
+Genome Repeat Length          297,294,717 bp    298,571,693 bp    
+Genome Unique Length          224,152,132 bp    225,114,936 bp    
+Model Fit                     83.895%           95.217%           
+Read Error Rate               0.500249%         0.500249%         

@@ -1,2 +1,19 @@
-data/*.hist
-out/*/plot*.png
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.venv/
+venv/
+
+# macOS
+.DS_Store
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# Local scratch
+*.tmp
+*.log

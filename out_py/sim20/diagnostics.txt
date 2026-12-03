@@ -1,0 +1,16 @@
+GenomeScope Diagnostics (python)
+==================================================
+
+[Ploidy Detection]
+  Best fit ploidy: 2x
+  Confidence: 99.0%
+  Residual energy at polyploid peak positions:
+    4x: 0.0%
+    6x: 0.0%
+
+[Anomaly Detection]
+  [CRITICAL] HIGH_ERROR_FRACTION
+    35.2% of total k-mer observations fall below x=26 (the het peak position). This suggests sequencing errors dominate the data. Recommend: quality-trim reads (trim_galore / fastp), check Q30 > 80%, or re-sequence.
+
+[Recommendations]
+  - Quality-trim reads (trim_galore / fastp) and regenerate histogram

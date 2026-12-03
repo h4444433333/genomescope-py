@@ -1,0 +1,14 @@
+GenomeScope Diagnostics (python)
+==================================================
+
+[Ploidy Detection]
+  Best fit ploidy: 2x
+  Confidence: 99.0%
+  Residual energy at polyploid peak positions:
+    4x: 0.0%
+    6x: 0.0%
+
+[Anomaly Detection]
+  No anomalies detected. Data looks clean.
+[Recommendations]
+  - No action needed. Results are reliable for downstream use.

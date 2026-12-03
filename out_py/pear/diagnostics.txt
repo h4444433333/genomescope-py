@@ -1,0 +1,18 @@
+GenomeScope Diagnostics (python)
+==================================================
+
+[Ploidy Detection]
+  Best fit ploidy: 2x
+  Confidence: 99.0%
+  Residual energy at polyploid peak positions:
+    4x: 0.0%
+    6x: 0.0%
+
+[Anomaly Detection]
+  [WARNING] CONTAMINATION_SUSPECTED
+    Found unexplained peak near x=219 (2.6x of main hom peak). 20.6% of kmers are in this region. Likely a secondary organism at ~2.6x relative coverage.
+
+[Recommendations]
+  - Run BLAST or Kraken on raw reads to identify contaminant
+  - Consider filtering contaminant reads before re-running
+  - Model Fit < 90%: results are approximate, do not cite as definitive
