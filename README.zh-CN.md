@@ -1,6 +1,6 @@
 # GenomeScope Python
 
-[English](README.md) | **简体中文**
+> [English](README.md) | 简体中文
 
 更鲁棒的基因组 Survey 工具 —— 纯 Python 实现，自动倍性判断，污染/异常检测，无需 R。
 

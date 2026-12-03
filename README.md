@@ -1,6 +1,6 @@
 # GenomeScope Python
 
-**English** | [简体中文](README_zh.md)
+> English | [简体中文](README.zh-CN.md)
 
 A robust Python rewrite of [GenomeScope v1](https://github.com/schatzlab/genomescope) (Apache-2.0). Estimates **genome size**, **heterozygosity**, **repeat content**, and **read error rate** from a Jellyfish or KMC k-mer histogram — and tells you *what's wrong with your data* on top of that.
 
